@@ -42,7 +42,7 @@ import LoadingState from '../components/common/LoadingState';
 import Modal from '../components/common/Modal';
 
 export const CollectionPayoutSummary = () => {
-  const { activeChit, showToast, setIsRecordPaymentOpen, dataVersion, invalidateData } = useChit();
+  const { activeChit, selectedMonth, setSelectedMonth, resolvedActiveMonth, monthScheduleMap, showToast, setIsRecordPaymentOpen, dataVersion, invalidateData } = useChit();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState({ months: [], summary: {} });
   const [chits, setChits] = useState([]);
@@ -56,9 +56,15 @@ export const CollectionPayoutSummary = () => {
   // View state: 'cards' vs 'table'
   const [viewMode, setViewMode] = useState('cards');
 
-  // Member Collection Tracking state
-  const [selectedTrackingMonth, setSelectedTrackingMonth] = useState(1);
+  // Member Collection Tracking state synced with shared active cycle
+  const [selectedTrackingMonth, setSelectedTrackingMonth] = useState(selectedMonth || resolvedActiveMonth || 1);
   const [trackingFilter, setTrackingFilter] = useState('all'); // 'all' | 'unpaid' | 'paid' | 'partial'
+
+  useEffect(() => {
+    if (selectedMonth && Number(selectedMonth) !== selectedTrackingMonth) {
+      setSelectedTrackingMonth(Number(selectedMonth));
+    }
+  }, [selectedMonth]);
 
   // Modal State for Recording / Editing Actual Record
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -342,9 +348,14 @@ export const CollectionPayoutSummary = () => {
   const summary = data?.summary || {};
   const months = data?.months || [];
 
-  // Filtered members in tracking section
+  // Filtered ticket items in tracking section (normalizing calculateMonthlyUnpaidSummary chitItems)
   const filteredTrackingMemberships = useMemo(() => {
-    const list = memberCollectionData?.memberships || [];
+    const rawList = memberCollectionData?.chitItems || memberCollectionData?.memberships || [];
+    const list = rawList.map(item => ({
+      ...item,
+      dueAmount: item.monthlyDue !== undefined ? item.monthlyDue : item.dueAmount,
+      status: item.paymentStatus || item.status || 'Unpaid'
+    }));
     if (trackingFilter === 'paid') return list.filter(m => m.status === 'Paid');
     if (trackingFilter === 'partial') return list.filter(m => m.status === 'Partial');
     if (trackingFilter === 'unpaid') return list.filter(m => m.status === 'Unpaid');
@@ -985,14 +996,22 @@ export const CollectionPayoutSummary = () => {
                 <span className="text-xs font-bold text-[#003524] uppercase">Select Month:</span>
                 <select
                   value={selectedTrackingMonth}
-                  onChange={(e) => setSelectedTrackingMonth(Number(e.target.value))}
+                  onChange={(e) => {
+                    const mVal = Number(e.target.value);
+                    setSelectedTrackingMonth(mVal);
+                    setSelectedMonth(mVal);
+                  }}
                   className="px-3 py-1.5 rounded-xl border border-[#C4D9CC] bg-[#F0FCF4] text-xs font-bold text-[#003524] focus:outline-none focus:ring-2 focus:ring-[#003524]"
                 >
-                  {Array.from({ length: 20 }, (_, i) => i + 1).map(m => (
-                    <option key={m} value={m}>
-                      Month {m} ({m === 1 ? 'Due ₹5,000' : (m === 2 ? 'Due ₹3,750' : `Due ₹${(monthlySchedule.find(s => Number(s.monthNumber || s.month) === m)?.amount || 3825).toLocaleString('en-IN')}`)})
-                    </option>
-                  ))}
+                  {Array.from({ length: 20 }, (_, i) => i + 1).map(m => {
+                    const schMatch = monthlySchedule.find(s => Number(s.monthNumber || s.month) === m);
+                    const amt = Number(schMatch?.monthlyAmount || schMatch?.amount) || monthScheduleMap?.[m] || (m === 1 ? 5000 : 3750);
+                    return (
+                      <option key={m} value={m}>
+                        Month {m} (Due ₹{amt.toLocaleString('en-IN')})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
             </div>
@@ -1000,17 +1019,21 @@ export const CollectionPayoutSummary = () => {
             {/* Selected Month Collection Overview Cards */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
               <div className="p-3 bg-[#F8FAF9] rounded-xl border border-[#DCE8E0]">
-                <div className="text-[10px] font-bold text-[#5B7065] uppercase">Expected Members</div>
+                <div className="text-[10px] font-bold text-[#5B7065] uppercase">Expected Tickets</div>
                 <div className="text-lg font-black text-[#003524] mt-0.5">
-                  {memberCollectionData?.summary?.membersExpected || 20}
+                  {memberCollectionData?.totalMemberships || memberCollectionData?.summary?.membersExpected || 20}
                 </div>
-                <div className="text-[10px] text-[#5B7065]">₹1L Chit Scheme</div>
+                <div className="text-[10px] text-[#5B7065]">{memberCollectionData?.totalMembers || 14} Members</div>
               </div>
 
               <div className="p-3 bg-[#F8FAF9] rounded-xl border border-[#DCE8E0]">
-                <div className="text-[10px] font-bold text-[#5B7065] uppercase">Amount Due / Member</div>
+                <div className="text-[10px] font-bold text-[#5B7065] uppercase">Amount Due / Ticket</div>
                 <div className="text-lg font-black text-[#003524] mt-0.5">
-                  {formatINR(memberCollectionData?.summary?.installmentDuePerMember || (selectedTrackingMonth === 1 ? 5000 : 3750))}
+                  {formatINR(
+                    memberCollectionData?.chitItems?.[0]?.monthlyDue ||
+                    monthScheduleMap?.[selectedTrackingMonth] ||
+                    (selectedTrackingMonth === 1 ? 5000 : 3750)
+                  )}
                 </div>
                 <div className="text-[10px] text-[#5B7065]">From MonthlySchedule</div>
               </div>
@@ -1018,15 +1041,15 @@ export const CollectionPayoutSummary = () => {
               <div className="p-3 bg-[#F8FAF9] rounded-xl border border-[#DCE8E0]">
                 <div className="text-[10px] font-bold text-[#5B7065] uppercase">Total Amount Due</div>
                 <div className="text-lg font-black text-[#003524] mt-0.5">
-                  {formatINR(memberCollectionData?.summary?.totalMonthlyDue || (selectedTrackingMonth === 1 ? 100000 : 75000))}
+                  {formatINR(memberCollectionData?.totalMonthlyDue ?? memberCollectionData?.summary?.totalMonthlyDue ?? 0)}
                 </div>
-                <div className="text-[10px] text-[#5B7065]">20 × Monthly Due</div>
+                <div className="text-[10px] text-[#5B7065]">{memberCollectionData?.totalMemberships || 20} × Monthly Due</div>
               </div>
 
               <div className="p-3 bg-emerald-50/70 rounded-xl border border-emerald-200">
                 <div className="text-[10px] font-bold text-emerald-800 uppercase">Actually Collected</div>
                 <div className="text-lg font-black text-emerald-900 mt-0.5">
-                  {formatINR(memberCollectionData?.summary?.totalCollected || 0)}
+                  {formatINR(memberCollectionData?.totalCollected ?? memberCollectionData?.summary?.totalCollected ?? 0)}
                 </div>
                 <div className="text-[10px] text-emerald-700">Google Sheets records</div>
               </div>
@@ -1034,7 +1057,7 @@ export const CollectionPayoutSummary = () => {
               <div className="p-3 bg-rose-50/70 rounded-xl border border-rose-200">
                 <div className="text-[10px] font-bold text-rose-800 uppercase">Outstanding Dues</div>
                 <div className="text-lg font-black text-rose-900 mt-0.5">
-                  {formatINR(memberCollectionData?.summary?.totalUnpaid || 0)}
+                  {formatINR(memberCollectionData?.totalUnpaid ?? memberCollectionData?.summary?.totalUnpaid ?? 0)}
                 </div>
                 <div className="text-[10px] text-rose-700">To be collected</div>
               </div>
@@ -1044,11 +1067,11 @@ export const CollectionPayoutSummary = () => {
                 <div className="text-xs font-bold text-[#003524] mt-1 space-y-0.5">
                   <div className="flex justify-between">
                     <span>Paid:</span>
-                    <span className="text-emerald-700">{memberCollectionData?.summary?.fullyPaidCount || 0}</span>
+                    <span className="text-emerald-700">{memberCollectionData?.fullyPaidCount ?? memberCollectionData?.summary?.fullyPaidCount ?? 0}</span>
                   </div>
                   <div className="flex justify-between">
                     <span>Unpaid:</span>
-                    <span className="text-rose-700">{memberCollectionData?.summary?.unpaidCount || 0}</span>
+                    <span className="text-rose-700">{memberCollectionData?.unpaidCount ?? memberCollectionData?.summary?.unpaidCount ?? 0}</span>
                   </div>
                 </div>
               </div>

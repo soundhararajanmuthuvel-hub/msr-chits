@@ -236,7 +236,12 @@ export function buildPaymentReminderMessage(data = {}, secondArg, thirdArg) {
 
   const name = data.memberName || data.name || (lang === 'ta' ? 'அன்பர்' : 'Member');
   const monthSchedule = data.monthSchedule || {};
-  const currentMonthNum = Number(data.currentMonth || (typeof secondArg === 'number' ? secondArg : data.month) || 1);
+  const explicitMonth = Number(
+    data.selectedMonth ||
+    data.currentMonth ||
+    (typeof secondArg === 'number' ? secondArg : data.month)
+  ) || 0;
+  const currentMonthNum = explicitMonth || 1;
 
   // Filter active chits
   const rawChits = data.chits || (data.chitNo ? [data] : []);
@@ -265,13 +270,15 @@ export function buildPaymentReminderMessage(data = {}, secondArg, thirdArg) {
   if (activeChits.length <= 1) {
     const chit = activeChits[0] || {};
     const chitNo = chit.chitNo || data.chitNo || 'Pending';
-    const month = Number(data.month || chit.currentMonth || currentMonthNum);
+    const month = explicitMonth || Number(chit.currentMonth || chit.month) || currentMonthNum;
 
     let amountNum = 0;
     if (data.amount !== undefined && Number(data.amount) > 0) {
       amountNum = Number(data.amount);
     } else if (monthSchedule[month] !== undefined && Number(monthSchedule[month]) > 0) {
       amountNum = Number(monthSchedule[month]);
+    } else if (chit.monthlyDue !== undefined && Number(chit.monthlyDue) > 0) {
+      amountNum = Number(chit.monthlyDue);
     } else if (chit.monthlyPayment !== undefined && Number(chit.monthlyPayment) > 0) {
       amountNum = Number(chit.monthlyPayment);
     } else if (chit.monthlyAmount !== undefined && Number(chit.monthlyAmount) > 0) {
@@ -280,7 +287,7 @@ export function buildPaymentReminderMessage(data = {}, secondArg, thirdArg) {
       amountNum = month === 1 ? 5000 : 3750;
     }
 
-    const paidNum = Number(data.paidAmount) || 0;
+    const paidNum = Number(data.paidAmount !== undefined ? data.paidAmount : chit.paidAmount) || 0;
     const isPartial = paidNum > 0 && paidNum < amountNum;
     const dueNum = isPartial ? Math.max(0, amountNum - paidNum) : amountNum;
     const amountStr = formatAmountOnly(dueNum);
@@ -322,13 +329,15 @@ MSR CHITS`
   let calculatedTotal = 0;
   const chitBlocks = activeChits.map((chit, idx) => {
     const chitNo = chit.chitNo || `MSR261L${String(idx + 1).padStart(2, '0')}`;
-    const cMonth = Number(chit.currentMonth || chit.month || currentMonthNum);
+    const cMonth = explicitMonth || Number(chit.currentMonth || chit.month) || currentMonthNum;
 
     let cPay = 0;
     if (chit.amount !== undefined && Number(chit.amount) > 0) {
       cPay = Number(chit.amount);
     } else if (monthSchedule[cMonth] !== undefined && Number(monthSchedule[cMonth]) > 0) {
       cPay = Number(monthSchedule[cMonth]);
+    } else if (chit.monthlyDue !== undefined && Number(chit.monthlyDue) > 0) {
+      cPay = Number(chit.monthlyDue);
     } else if (chit.monthlyPayment !== undefined && Number(chit.monthlyPayment) > 0) {
       cPay = Number(chit.monthlyPayment);
     } else if (chit.monthlyAmount !== undefined && Number(chit.monthlyAmount) > 0) {
@@ -342,9 +351,9 @@ MSR CHITS`
     calculatedTotal += itemDue;
 
     if (lang === 'ta') {
-      return `சீட்டு ${idx + 1}: ${chitNo}\nமாதம்: ${cMonth}\nதொகை: ₹${formatAmountOnly(itemDue)}`;
+      return `சீட்டு ${idx + 1}: ${chitNo} — ₹${formatAmountOnly(itemDue)}`;
     }
-    return `Chit ${idx + 1}: ${chitNo}\nMonth: ${cMonth}\nAmount: ₹${formatAmountOnly(itemDue)}`;
+    return `Chit ${idx + 1}: ${chitNo} — ₹${formatAmountOnly(itemDue)}`;
   });
 
   const totalStr = formatAmountOnly(calculatedTotal);
@@ -355,11 +364,13 @@ MSR CHITS`
 
 MSR CHITS மாத தவணை நினைவூட்டல்.
 
-${chitBlocks.join('\n\n')}
+மாதம்: ${currentMonthNum}
+
+${chitBlocks.join('\n')}
 
 மொத்தம்: ₹${totalStr}${paymentDetailsBlock}
 
-தயவுசெய்து பணம் செலுத்தி screenshot-ஐ பகிரவும்.
+தயவுசெய்து மாதம் ${currentMonthNum} தவணையைச் செலுத்தி screenshot-ஐ பகிரவும்.
 
 நன்றி.
 MSR CHITS`
@@ -371,11 +382,13 @@ MSR CHITS`
 
 MSR CHITS payment reminder.
 
-${chitBlocks.join('\n\n')}
+Month: ${currentMonthNum}
+
+${chitBlocks.join('\n')}
 
 Total: ₹${totalStr}${paymentDetailsBlock}
 
-Please make the payment and share the screenshot.
+Please complete your Month ${currentMonthNum} payment and share the screenshot.
 
 Thank you.
 MSR CHITS`

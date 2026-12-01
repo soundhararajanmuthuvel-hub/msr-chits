@@ -26,7 +26,7 @@ import {
 import { api } from '../services/api';
 import { formatINR } from '../utils/currency';
 import { formatDate } from '../utils/date';
-import { getCurrentChitMonth } from '../utils/chitCalculations';
+import { getCurrentChitMonth, buildScheduleAmountMap } from '../utils/chitCalculations';
 import { generateWhatsAppUrl, normalizeIndianPhone } from '../utils/whatsapp';
 import StatCard from '../components/common/StatCard';
 import StatusBadge from '../components/common/StatusBadge';
@@ -38,7 +38,16 @@ import { useChit } from '../context/ChitContext';
 export const MonthlyUnpaid = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { activeChit, showToast, dataVersion, invalidateData } = useChit();
+  const {
+    activeChit,
+    selectedMonth: contextSelectedMonth,
+    setSelectedMonth: setContextSelectedMonth,
+    resolvedActiveMonth,
+    monthScheduleMap,
+    showToast,
+    dataVersion,
+    invalidateData
+  } = useChit();
 
   // Data states
   const [loading, setLoading] = useState(true);
@@ -50,7 +59,21 @@ export const MonthlyUnpaid = () => {
   // Filters
   const initialMonthParam = searchParams.get('month');
   const [selectedChitId, setSelectedChitId] = useState(searchParams.get('chitId') || 'all');
-  const [selectedMonth, setSelectedMonth] = useState(initialMonthParam ? Number(initialMonthParam) : 2);
+  const [selectedMonth, setSelectedMonthState] = useState(
+    initialMonthParam ? Number(initialMonthParam) : (contextSelectedMonth || resolvedActiveMonth || 1)
+  );
+
+  const setSelectedMonth = (mVal) => {
+    const mNum = Number(mVal) || 1;
+    setSelectedMonthState(mNum);
+    setContextSelectedMonth(mNum);
+  };
+
+  useEffect(() => {
+    if (!initialMonthParam && contextSelectedMonth && contextSelectedMonth !== selectedMonth) {
+      setSelectedMonthState(contextSelectedMonth);
+    }
+  }, [contextSelectedMonth]);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState(searchParams.get('status') || 'All'); // 'All' | 'Unpaid' | 'Partial' | 'Paid'
   const [chitNoFilter, setChitNoFilter] = useState('');
@@ -71,15 +94,17 @@ export const MonthlyUnpaid = () => {
         const chitArray = Array.isArray(cList) ? cList : (cList?.chits || []);
         setChits(chitArray);
 
-        // Resolve current month from primary active chit if not in URL
+        // Sync initial month from context / resolved active cycle if URL didn't specify ?month=
         const primary = chitArray[0];
-        if (primary && !initialMonthParam) {
-          const curMonth = getCurrentChitMonth(primary);
-          setSelectedMonth(curMonth || Number(primary.currentMonth) || 1);
-        }
-
         const sch = await api.getMonthlySchedule(primary?.chitId || 'CHIT-100K-01');
         setSchedule(Array.isArray(sch) ? sch : []);
+
+        if (initialMonthParam) {
+          setContextSelectedMonth(Number(initialMonthParam));
+        } else if (!contextSelectedMonth && primary) {
+          const curMonth = resolvedActiveMonth || getCurrentChitMonth(primary);
+          setSelectedMonth(curMonth || Number(primary.currentMonth) || 1);
+        }
       } catch (err) {
         console.error('Failed to load initial chit data:', err);
       }
@@ -121,10 +146,13 @@ export const MonthlyUnpaid = () => {
   // Available months list (e.g. Month 1 to Month 20 with due dates from schedule)
   const availableMonths = useMemo(() => {
     const duration = activeChit?.duration || activeChit?.durationMonths || 20;
+    const mergedMap = { ...(monthScheduleMap || {}), ...buildScheduleAmountMap(activeChit || {}, schedule) };
     const months = [];
     for (let m = 1; m <= duration; m++) {
       const schItem = schedule.find(s => Number(s.month || s.monthNumber) === m);
-      const installmentAmt = schItem ? Number(schItem.monthlyAmount || schItem.amount) : (m === 1 ? 5000 : 3750);
+      const installmentAmt = (schItem && Number(schItem.monthlyAmount || schItem.amount) > 0)
+        ? Number(schItem.monthlyAmount || schItem.amount)
+        : (mergedMap[m] || (m === 1 ? 5000 : 3750));
       months.push({
         monthNumber: m,
         label: `Month ${m} (${formatINR(installmentAmt)})`,
@@ -133,7 +161,7 @@ export const MonthlyUnpaid = () => {
       });
     }
     return months;
-  }, [schedule, activeChit]);
+  }, [schedule, activeChit, monthScheduleMap]);
 
   // Toggle member row expand/collapse
   const toggleMemberExpand = (memberId) => {
@@ -980,6 +1008,8 @@ export const MonthlyUnpaid = () => {
           onClose={() => setIsWhatsAppModalOpen(false)}
           member={whatsAppTarget.member}
           initialMessageType="unpaid_reminder"
+          selectedMonth={selectedMonth}
+          schedule={schedule}
           unpaidData={whatsAppTarget.unpaidData}
           onSuccess={() => {
             showToast('WhatsApp Click-to-Chat launched', 'success');

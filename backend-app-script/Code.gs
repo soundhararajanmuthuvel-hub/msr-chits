@@ -623,6 +623,53 @@ function handleLogout(token) {
 // DASHBOARD
 // ============================================================================
 
+function resolveActiveCycleMonth_(chit, schedule, settings) {
+  settings = settings || {};
+  const duration = Math.max(1, Number((chit && (chit.durationMonths || chit.duration)) || settings.defaultDuration) || 20);
+
+  const overrideMode = String(settings.activeCycleMode || '').toLowerCase();
+  const explicitOverride = Number(settings.activeMonthOverride || settings.activeMonth || 0);
+  if ((overrideMode === 'manual' || !overrideMode) && explicitOverride >= 1 && explicitOverride <= duration) {
+    return explicitOverride;
+  }
+
+  let scheduleCycleMonth = 1;
+  if (Array.isArray(schedule) && schedule.length > 0) {
+    const completedSet = {};
+    schedule.forEach(function(s) {
+      if (chit && s.chitId && String(s.chitId) !== String(chit.chitId)) return;
+      const mNum = Number(s.monthNumber || s.month);
+      const payoutSt = String(s.payoutStatus || '').trim().toLowerCase();
+      const overallSt = String(s.status || '').trim().toLowerCase();
+      if (mNum >= 1 && (payoutSt === 'completed' || overallSt === 'completed')) {
+        completedSet[mNum] = true;
+      }
+    });
+    let m = 1;
+    while (completedSet[m] && m < duration) {
+      m += 1;
+    }
+    scheduleCycleMonth = m;
+  }
+
+  let dateMonth = 1;
+  if (chit && chit.startDate) {
+    const parts = String(chit.startDate).split('-');
+    if (parts.length >= 2) {
+      const startYear = parseInt(parts[0], 10);
+      const startMonth = parseInt(parts[1], 10) - 1;
+      const cur = new Date();
+      if (!isNaN(startYear) && !isNaN(startMonth)) {
+        const diff = (cur.getFullYear() - startYear) * 12 + (cur.getMonth() - startMonth) + 1;
+        dateMonth = Math.max(1, Math.min(duration, diff));
+      }
+    }
+  }
+
+  const chitStored = chit ? (Number(chit.currentMonth) || 1) : 1;
+  return Math.max(1, Math.min(duration, Math.max(chitStored, scheduleCycleMonth, dateMonth)));
+}
+
 function getDashboardData(payload) {
   payload = payload || {};
   const chits = getAllChits();
@@ -631,13 +678,14 @@ function getDashboardData(payload) {
   const payments = getAllPayments();
   const schedule = getSheetData(SHEET_NAMES.MONTHLY_SCHEDULE);
   const activityLog = getSheetData(SHEET_NAMES.ACTIVITY_LOG);
+  const settings = getSystemSettings();
 
   const chitIdFilter = payload.chitId && payload.chitId !== 'all' ? String(payload.chitId) : null;
   const currentChit = chitIdFilter ? (chits.find(c => String(c.chitId) === chitIdFilter) || chits[0] || null) : (chits[0] || null);
 
   let currentMonthNum = Number(payload.month || payload.monthNumber);
   if (!currentMonthNum || isNaN(currentMonthNum) || currentMonthNum < 1) {
-    currentMonthNum = currentChit ? Number(currentChit.currentMonth || 1) : 1;
+    currentMonthNum = resolveActiveCycleMonth_(currentChit, schedule, settings);
   }
 
   const currentScheduleItem = schedule.find(s => 
@@ -656,10 +704,12 @@ function getDashboardData(payload) {
 
   const monthlyContribution = Number(currentScheduleItem.amount || currentScheduleItem.monthlyAmount) || (currentChit ? Number(currentChit.monthlyAmount || currentChit.monthlyContribution) : 0);
 
-  // Expected collection calculated from individual active memberships (tickets), NOT unique member count
+  // Expected collection calculated from active memberships using the authoritative schedule amount for the cycle month
   const expectedCollection = activeMemberships.length > 0
     ? activeMemberships.reduce((sum, m) => {
-        const due = Number(m.monthlyPayment) > 0 ? Number(m.monthlyPayment) : (monthlyContribution || (currentMonthNum === 1 ? 5000 : 3750));
+        const due = monthlyContribution > 0
+          ? monthlyContribution
+          : (Number(m.monthlyPayment) > 0 ? Number(m.monthlyPayment) : (currentMonthNum === 1 ? 5000 : 3750));
         return sum + due;
       }, 0)
     : (monthlyContribution * 20);
@@ -2087,10 +2137,10 @@ function getFinancialReports() {
     const collected = monthPayments.reduce((s, p) => s + (Number(p.paidAmount || p.amount) || 0), 0);
     const monthlyAmount = Number(sch.amount || sch.monthlyAmount) || 0;
 
-    // Expected monthly collection calculated from individual active memberships (tickets)
+    // Expected monthly collection calculated from individual active memberships (tickets) using authoritative schedule amount
     const activeForChit = activeMemberships.filter(m => !sch.chitId || !m.chitId || String(m.chitId) === String(sch.chitId));
     const expected = activeForChit.length > 0
-      ? activeForChit.reduce((sum, m) => sum + (Number(m.monthlyPayment) > 0 ? Number(m.monthlyPayment) : monthlyAmount), 0)
+      ? activeForChit.reduce((sum, m) => sum + (monthlyAmount > 0 ? monthlyAmount : (Number(m.monthlyPayment) || 0)), 0)
       : (monthlyAmount * 20);
 
     const payout = payouts.find(po => Number(po.month || po.monthNumber) === monthNum);
@@ -2145,10 +2195,10 @@ function getMonthlyUnpaidSummary(payload) {
   const chitIdFilter = payload.chitId && payload.chitId !== 'all' ? String(payload.chitId) : null;
   const primaryChit = chitIdFilter ? chits.find(c => String(c.chitId) === chitIdFilter) : (chits[0] || null);
 
-  // 2. Resolve selected month
+  // 2. Resolve selected month from explicit payload or shared cycle resolver
   let selectedMonthNum = Number(payload.month || payload.monthNumber);
   if (!selectedMonthNum || isNaN(selectedMonthNum) || selectedMonthNum < 1) {
-    selectedMonthNum = primaryChit ? Number(primaryChit.currentMonth || 1) : 1;
+    selectedMonthNum = resolveActiveCycleMonth_(primaryChit, scheduleRaw, getSystemSettings());
   }
 
   // 3. Filter active memberships (exclude cancelled memberships)

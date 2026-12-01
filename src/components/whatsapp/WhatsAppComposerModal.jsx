@@ -28,7 +28,8 @@ import {
 } from '../../utils/whatsapp';
 import {
   generateChitSchedule,
-  getCurrentChitMonth
+  getCurrentChitMonth,
+  buildScheduleAmountMap
 } from '../../utils/chitCalculations';
 import { formatINR } from '../../utils/currency';
 import { api } from '../../services/api';
@@ -42,9 +43,19 @@ export const WhatsAppComposerModal = ({
   paymentRecord = null,
   payoutRecord = null,
   unpaidData = null,
+  selectedMonth: selectedMonthProp = null,
+  schedule: scheduleProp = null,
   onSuccess
 }) => {
-  const { activeChit, showToast } = useChit();
+  const {
+    activeChit,
+    activeSchedule,
+    monthScheduleMap: contextScheduleMap,
+    selectedMonth: contextSelectedMonth,
+    resolvedActiveMonth,
+    systemSettings,
+    showToast
+  } = useChit();
 
   const [language, setLanguage] = useState('English'); // 'English' | 'Tamil'
   const [messageType, setMessageType] = useState(initialMessageType);
@@ -54,7 +65,7 @@ export const WhatsAppComposerModal = ({
   const [copied, setCopied] = useState(false);
   const [openedStatus, setOpenedStatus] = useState('Prepared'); // 'Prepared' | 'Opened' | 'Sent'
   const [loggedMessageId, setLoggedMessageId] = useState(null);
-  const [settings, setSettings] = useState(null);
+  const [settings, setSettings] = useState(systemSettings || null);
 
   // Normalize member phone
   const rawPhone = member?.mobile || member?.phone || '';
@@ -62,8 +73,10 @@ export const WhatsAppComposerModal = ({
   const hasValidPhone = useMemo(() => isValidWhatsAppPhone(rawPhone), [rawPhone]);
 
   useEffect(() => {
-    api.getSettings().then(s => setSettings(s)).catch(() => {});
-  }, []);
+    if (!isOpen) return;
+    if (systemSettings) setSettings(systemSettings);
+    api.getSettings().then(s => { if (s) setSettings(s); }).catch(() => {});
+  }, [isOpen, systemSettings]);
 
   // Filter member's active chits (exclude cancelled/inactive)
   const memberChits = useMemo(() => {
@@ -89,56 +102,80 @@ export const WhatsAppComposerModal = ({
     });
   }, [member, activeChit]);
 
-  // Generate master monthly schedule and installment data
+  // Resolve authoritative MonthlySchedule and shared active cycle month
   const scheduleData = useMemo(() => {
     const chitObj = activeChit || {
       chitValue: 100000,
       duration: 20,
       totalMembers: 20,
       startDate: '2026-10-01',
-      paymentDay: 20,
+      paymentDay: 10,
       commissionPercent: 5,
       dividend: 0
     };
 
+    const authoritativeSchedule = (Array.isArray(scheduleProp) && scheduleProp.length > 0)
+      ? scheduleProp
+      : (Array.isArray(activeSchedule) && activeSchedule.length > 0 ? activeSchedule : []);
+
     const sched = generateChitSchedule({
       chitId: chitObj.chitId || 'CHIT-100K-01',
-      chitValue: chitObj.chitValue || 100000,
+      chitValue: chitObj.chitValue || chitObj.totalAmount || 100000,
       multiple: chitObj.multiple || 1,
       duration: chitObj.duration || 20,
       totalMembers: chitObj.totalMembers || 20,
       commissionPercent: chitObj.commissionPercent || 5,
-      dividend: chitObj.dividend || 0,
+      dividend: 0,
       startDate: chitObj.startDate || '2026-10-01',
-      paymentDay: chitObj.paymentDay || 20
+      paymentDay: chitObj.paymentDay || 10,
+      existingSchedule: authoritativeSchedule
     });
 
-    const currentMonthNum = getCurrentChitMonth(chitObj, new Date());
+    const currentMonthNum = Number(
+      selectedMonthProp ||
+      unpaidData?.monthNumber ||
+      contextSelectedMonth ||
+      resolvedActiveMonth ||
+      getCurrentChitMonth(chitObj, new Date())
+    ) || 1;
     const currentItem = sched.find(s => Number(s.month || s.monthNumber) === currentMonthNum) || sched[0] || {};
-    
-    // Quick month -> amount lookup table
-    const monthScheduleMap = {};
+
+    // Authoritative month -> installment lookup table
+    const monthScheduleMap = {
+      ...(contextScheduleMap || {}),
+      ...buildScheduleAmountMap(chitObj, authoritativeSchedule)
+    };
     sched.forEach(s => {
-      monthScheduleMap[s.month] = Number(s.monthlyAmount || s.amount) || 3750;
+      const m = Number(s.month || s.monthNumber);
+      const amt = Number(s.monthlyAmount || s.amount) || 0;
+      if (m >= 1 && !monthScheduleMap[m] && amt > 0) {
+        monthScheduleMap[m] = amt;
+      }
     });
 
-    // Calculate total due across all member active chits for this month
+    // Calculate total due across all member active chits for the selected cycle month
+    const installmentForMonth = monthScheduleMap[currentMonthNum] || (currentMonthNum === 1 ? 5000 : 3750);
     const totalDue = memberChits.reduce((sum, chit) => {
-      const chitMonth = Number(chit.currentMonth || currentMonthNum);
-      const amountForMonth = monthScheduleMap[chitMonth] || (chitMonth === 1 ? 5000 : 3750);
+      const unpaidMatch = (unpaidData?.unpaidChits || unpaidData?.chits || []).find(
+        uc => String(uc.chitNo || '').toUpperCase() === String(chit.chitNo || '').toUpperCase()
+      );
+      if (unpaidMatch && unpaidMatch.unpaidAmount !== undefined) {
+        return sum + Math.max(0, Number(unpaidMatch.unpaidAmount));
+      }
       const paid = Number(chit.paidAmount || 0);
-      return sum + Math.max(0, amountForMonth - paid);
+      return sum + Math.max(0, installmentForMonth - paid);
     }, 0);
 
     return {
       schedule: sched,
       currentMonthNum,
+      installmentForMonth,
       monthName: currentItem.monthName || `Month ${currentMonthNum}`,
-      dueDate: currentItem.dueDate ? `${currentItem.dueDate.split('-')[2]} ${currentItem.monthNameShort}` : `20th of Month ${currentMonthNum}`,
+      dueDate: currentItem.dueDate ? `${currentItem.dueDate.split('-')[2]} ${currentItem.monthNameShort}` : `10th of Month ${currentMonthNum}`,
       monthScheduleMap,
       totalDue
     };
-  }, [activeChit, memberChits]);
+  }, [activeChit, activeSchedule, scheduleProp, contextScheduleMap, contextSelectedMonth, resolvedActiveMonth, selectedMonthProp, unpaidData, memberChits]);
 
   // Set initial state on modal open
   useEffect(() => {
@@ -193,8 +230,12 @@ export const WhatsAppComposerModal = ({
       case 'reminder':
         msg = buildPaymentReminderMessage({
           memberName,
-          chits: memberChits,
+          chits: memberChits.map(c => ({
+            ...c,
+            monthlyDue: scheduleData.installmentForMonth
+          })),
           chitNo: selectedChitNo || (memberChits[0]?.chitNo || ''),
+          selectedMonth: scheduleData.currentMonthNum,
           currentMonth: scheduleData.currentMonthNum,
           month: scheduleData.currentMonthNum,
           monthName: scheduleData.monthName,
@@ -256,13 +297,27 @@ export const WhatsAppComposerModal = ({
 
       case 'unpaid_reminder':
       case 'monthly_unpaid': {
-        const chitsToUse = unpaidData?.unpaidChits || unpaidData?.chits || (selectedChitNo ? [{ chitNo: selectedChitNo, unpaidAmount: unpaidData?.unpaidAmount }] : memberChits);
+        const computedUnpaidChits = memberChits.map(c => ({
+          chitNo: c.chitNo,
+          unpaidAmount: Math.max(0, scheduleData.installmentForMonth - (Number(c.paidAmount) || 0))
+        }));
+        const chitsToUse = unpaidData?.unpaidChits || unpaidData?.chits || (
+          computedUnpaidChits.length > 0
+            ? computedUnpaidChits
+            : (selectedChitNo ? [{ chitNo: selectedChitNo, unpaidAmount: scheduleData.installmentForMonth }] : [])
+        );
+        const computedTotalUnpaid = unpaidData?.unpaidAmount !== undefined
+          ? unpaidData.unpaidAmount
+          : (unpaidData?.totalUnpaidAmount !== undefined
+            ? unpaidData.totalUnpaidAmount
+            : chitsToUse.reduce((sum, c) => sum + (Number(c.unpaidAmount) || 0), 0));
+
         msg = buildMonthlyUnpaidReminderMessage({
           memberName,
           month: unpaidData?.month || `Month ${scheduleData.currentMonthNum}`,
           monthNumber: unpaidData?.monthNumber || scheduleData.currentMonthNum,
-          chitNumbers: unpaidData?.chitNumbers || selectedChitNo || (chitsToUse.map(c => c.chitNo).filter(Boolean).join(', ')),
-          unpaidAmount: unpaidData?.unpaidAmount !== undefined ? unpaidData.unpaidAmount : unpaidData?.totalUnpaidAmount,
+          chitNumbers: unpaidData?.chitNumbers || chitsToUse.map(c => c.chitNo).filter(Boolean).join(', ') || selectedChitNo,
+          unpaidAmount: computedTotalUnpaid,
           unpaidChits: chitsToUse,
           chits: chitsToUse,
           settings: settings,
@@ -406,8 +461,12 @@ export const WhatsAppComposerModal = ({
           </div>
         </div>
 
-        {/* Quick Details Strip: Language, Member, Phone, Amount, UPI */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 p-2.5 rounded-xl border border-[#DCE8E0] text-[11px]">
+        {/* Quick Details Strip: Cycle Month, Language, Phone, Amount, UPI */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-slate-50 p-2.5 rounded-xl border border-[#DCE8E0] text-[11px]">
+          <div>
+            <span className="text-[#5B7065] block">Cycle Month</span>
+            <span className="font-bold text-[#003524]">Month {scheduleData.currentMonthNum}</span>
+          </div>
           <div>
             <span className="text-[#5B7065] block">Language</span>
             <span className="font-bold text-[#003524]">{language === 'Tamil' ? 'தமிழ்' : 'English'}</span>

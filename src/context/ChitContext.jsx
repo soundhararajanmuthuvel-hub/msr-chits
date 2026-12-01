@@ -1,21 +1,61 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import { api } from '../services/api';
 import { getRelativeTime } from '../utils/date';
+import { useAuth } from './AuthContext';
+import { resolveActiveCycleMonth, buildScheduleAmountMap } from '../utils/chitCalculations';
 
 const ChitContext = createContext(null);
+const SELECTED_MONTH_STORAGE_KEY = 'msr_selected_month';
+
+function readStoredSelectedMonth(chitId, resolvedCycle) {
+  try {
+    const raw = localStorage.getItem(SELECTED_MONTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || String(parsed.chitId) !== String(chitId)) return null;
+    // If the authoritative cycle advanced (e.g. Month 2 -> Month 3), reset to new active cycle
+    if (Number(parsed.resolvedCycle) !== Number(resolvedCycle)) return null;
+    const m = Number(parsed.month);
+    return m >= 1 ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSelectedMonth(chitId, month, resolvedCycle) {
+  try {
+    localStorage.setItem(
+      SELECTED_MONTH_STORAGE_KEY,
+      JSON.stringify({
+        chitId,
+        month: Number(month),
+        resolvedCycle: Number(resolvedCycle),
+        updatedAt: new Date().toISOString()
+      })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export const ChitProvider = ({ children }) => {
-  const [activeChit, setActiveChit] = useState({
+  const { isAuthenticated, loading: authLoading } = useAuth();
+
+  const [baseActiveChit, setBaseActiveChit] = useState({
     chitId: 'CHIT-100K-01',
     chitName: 'MSR Chit — ₹1,00,000',
     chitValue: 100000,
-    currentMonth: 2,
+    currentMonth: 1,
     duration: 20,
     memberCount: 20,
-    monthlyContribution: 3750,
+    monthlyContribution: 5000,
   });
 
   const [chitsList, setChitsList] = useState([]);
+  const [activeSchedule, setActiveSchedule] = useState([]);
+  const [systemSettings, setSystemSettings] = useState(null);
+  const [resolvedActiveMonth, setResolvedActiveMonth] = useState(1);
+  const [selectedMonthState, setSelectedMonthState] = useState(1);
   const [syncStatus, setSyncStatus] = useState({
     connected: false,
     checking: true,
@@ -69,7 +109,7 @@ export const ChitProvider = ({ children }) => {
     setDataVersion((v) => v + 1);
   }, []);
 
-  // Check health and sync with backend
+  // Check health and sync with backend (public endpoint, safe before login)
   const checkHealth = useCallback(async () => {
     setSyncStatus((prev) => ({ ...prev, checking: true, error: null }));
     try {
@@ -106,27 +146,91 @@ export const ChitProvider = ({ children }) => {
     }
   }, []);
 
-  // Fetch initial chits list
+  const setActiveChit = useCallback((chitObj) => {
+    if (!chitObj) return;
+    setBaseActiveChit(chitObj);
+  }, []);
+
+  const setSelectedMonth = useCallback((monthVal, explicitChitId = null) => {
+    const duration = Number(baseActiveChit?.duration || baseActiveChit?.durationMonths) || 20;
+    const mNum = Math.max(1, Math.min(duration, Number(monthVal) || 1));
+    setSelectedMonthState(mNum);
+    const targetChitId = explicitChitId || baseActiveChit?.chitId || 'CHIT-100K-01';
+    writeStoredSelectedMonth(targetChitId, mNum, resolvedActiveMonth);
+  }, [baseActiveChit, resolvedActiveMonth]);
+
+  // Fetch initial chits, authoritative schedule, and settings (only when authenticated)
   const refreshChits = useCallback(async () => {
+    if (!isAuthenticated) return;
     try {
-      const list = await api.getChits();
+      const [list, settings] = await Promise.all([
+        api.getChits(),
+        api.getSettings().catch(() => null)
+      ]);
+      if (settings) setSystemSettings(settings);
+
       if (Array.isArray(list) && list.length > 0) {
         setChitsList(list);
-        setActiveChit((prev) => {
-          const found = list.find((c) => c.chitId === prev?.chitId);
-          return found || list[0];
+        const primary = list.find((c) => c.chitId === baseActiveChit?.chitId) || list[0];
+        setBaseActiveChit(primary);
+
+        const targetChitId = primary?.chitId || 'CHIT-100K-01';
+        const sch = await api.getMonthlySchedule(targetChitId).catch(() => []);
+        const scheduleArr = Array.isArray(sch) ? sch : [];
+        setActiveSchedule(scheduleArr);
+
+        const resolved = resolveActiveCycleMonth({
+          chit: primary,
+          schedule: scheduleArr,
+          settings: settings || {}
         });
+        setResolvedActiveMonth(resolved);
+
+        const stored = readStoredSelectedMonth(targetChitId, resolved);
+        const nextSelected = stored || resolved;
+        setSelectedMonthState(nextSelected);
+        writeStoredSelectedMonth(targetChitId, nextSelected, resolved);
       }
     } catch (e) {
       console.warn('Could not refresh chits', e);
     }
-  }, []);
+  }, [isAuthenticated, baseActiveChit?.chitId]);
 
-  // Initial load - run ONCE on mount
+  // Public health check runs once on mount (never invokes protected endpoints)
   useEffect(() => {
     checkHealth();
-    refreshChits();
-  }, [checkHealth, refreshChits]);
+  }, [checkHealth]);
+
+  // Load chits, schedule, and active cycle only AFTER authentication succeeds
+  useEffect(() => {
+    if (!authLoading && isAuthenticated) {
+      refreshChits();
+    } else if (!authLoading && !isAuthenticated) {
+      setChitsList([]);
+      setActiveSchedule([]);
+      setSystemSettings(null);
+    }
+  }, [authLoading, isAuthenticated, dataVersion]);
+
+  const monthScheduleMap = useMemo(
+    () => buildScheduleAmountMap(baseActiveChit, activeSchedule),
+    [baseActiveChit, activeSchedule]
+  );
+
+  const activeChit = useMemo(() => {
+    const activeInstallment = monthScheduleMap[selectedMonthState] || Number(baseActiveChit?.monthlyContribution || baseActiveChit?.monthlyAmount) || 0;
+    return {
+      ...baseActiveChit,
+      currentMonth: selectedMonthState || resolvedActiveMonth || baseActiveChit?.currentMonth || 1,
+      resolvedCurrentMonth: resolvedActiveMonth,
+      monthlyContribution: activeInstallment || baseActiveChit?.monthlyContribution || 0,
+      monthlyAmount: activeInstallment || baseActiveChit?.monthlyAmount || 0
+    };
+  }, [baseActiveChit, selectedMonthState, resolvedActiveMonth, monthScheduleMap]);
+
+  const resetToActiveCycle = useCallback(() => {
+    setSelectedMonth(resolvedActiveMonth);
+  }, [resolvedActiveMonth, setSelectedMonth]);
 
   // Periodic relative time updater (does NOT trigger health checks or API calls)
   useEffect(() => {
@@ -150,6 +254,13 @@ export const ChitProvider = ({ children }) => {
         setActiveChit,
         chitsList,
         refreshChits,
+        activeSchedule,
+        monthScheduleMap,
+        selectedMonth: selectedMonthState,
+        setSelectedMonth,
+        resolvedActiveMonth,
+        resetToActiveCycle,
+        systemSettings,
         syncStatus,
         checkHealth,
         toasts,

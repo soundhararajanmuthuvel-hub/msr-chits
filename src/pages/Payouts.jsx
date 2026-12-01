@@ -25,7 +25,7 @@ import { useChit } from '../context/ChitContext';
 
 export const Payouts = () => {
   const navigate = useNavigate();
-  const { activeChit, isRecordPayoutOpen, setIsRecordPayoutOpen, dataVersion, invalidateData } = useChit();
+  const { activeChit, selectedMonth, resolvedActiveMonth, isRecordPayoutOpen, setIsRecordPayoutOpen, dataVersion, invalidateData } = useChit();
   const [payouts, setPayouts] = useState([]);
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -55,9 +55,10 @@ export const Payouts = () => {
     loadData();
   }, [dataVersion]);
 
+  const currentMonthNum = Number(selectedMonth || activeChit?.currentMonth || resolvedActiveMonth || 1);
   const totalPayoutAmount = payouts.reduce((sum, po) => sum + (Number(po.amount) || 0), 0);
   const thisMonthPayout = payouts
-    .filter(po => Number(po.month) === Number(activeChit?.currentMonth || 1))
+    .filter(po => Number(po.month) === currentMonthNum)
     .reduce((sum, po) => sum + (Number(po.amount) || 0), 0);
   const completedCount = payouts.filter(po => po.status === 'Completed').length;
 
@@ -228,7 +229,7 @@ export const Payouts = () => {
         <StatCard
           title="This Month Payout"
           value={formatINR(thisMonthPayout)}
-          subtitle="Month 2 Allocation"
+          subtitle={`Month ${currentMonthNum} Allocation`}
           icon={ArrowUpRight}
           accentColor="gold"
         />

@@ -370,10 +370,104 @@ export function getCurrentChitMonth(chit, currentDate = new Date()) {
 }
 
 /**
+ * Resolves the active cycle month from chit configuration, MonthlySchedule status,
+ * optional admin override in Settings, and chit start date.
+ * Never hardcodes a fixed month number and never relies solely on the computer clock.
+ */
+export function resolveActiveCycleMonth({
+  chit = null,
+  schedule = [],
+  settings = {},
+  payouts = [],
+  currentDate = new Date()
+} = {}) {
+  const duration = Math.max(1, Number(chit?.duration || chit?.durationMonths || settings?.defaultDuration) || 20);
+
+  // 1. Optional explicit admin override in Settings
+  const overrideMode = String(settings?.activeCycleMode || '').toLowerCase();
+  const explicitOverride = Number(settings?.activeMonthOverride || settings?.activeMonth || 0);
+  if ((overrideMode === 'manual' || !overrideMode) && explicitOverride >= 1 && explicitOverride <= duration) {
+    return explicitOverride;
+  }
+
+  // 2. Schedule cycle status progression: first non-completed month after sequential completed payouts
+  let scheduleCycleMonth = 1;
+  if (Array.isArray(schedule) && schedule.length > 0) {
+    const completedSet = new Set();
+    schedule.forEach((s) => {
+      const mNum = Number(s.monthNumber || s.month);
+      const payoutSt = String(s.payoutStatus || '').trim().toLowerCase();
+      const overallSt = String(s.status || '').trim().toLowerCase();
+      if (mNum >= 1 && (payoutSt === 'completed' || overallSt === 'completed')) {
+        completedSet.add(mNum);
+      }
+    });
+    if (Array.isArray(payouts)) {
+      payouts.forEach((po) => {
+        const mNum = Number(po.monthNumber || po.month);
+        const st = String(po.status || '').trim().toLowerCase();
+        if (mNum >= 1 && (st === 'completed' || st === 'paid')) {
+          completedSet.add(mNum);
+        }
+      });
+    }
+    let m = 1;
+    while (completedSet.has(m) && m < duration) {
+      m += 1;
+    }
+    scheduleCycleMonth = m;
+  }
+
+  // 3. Date-derived cycle month from chit start date (secondary signal)
+  const dateMonth = chit?.startDate ? getCurrentChitMonth(chit, currentDate) : 1;
+  const chitStoredMonth = Number(chit?.currentMonth) || 1;
+
+  const resolved = Math.max(chitStoredMonth, scheduleCycleMonth, dateMonth);
+  return Math.max(1, Math.min(duration, resolved));
+}
+
+/**
+ * Builds a clean { [monthNumber]: monthlyAmount } lookup from MonthlySchedule + fallback plan defaults
+ */
+export function buildScheduleAmountMap(chit = {}, schedule = []) {
+  const duration = Number(chit?.duration || chit?.durationMonths) || 20;
+  const fallbackSched = generateChitSchedule({
+    chitId: chit?.chitId || 'CHIT-100K-01',
+    chitValue: chit?.chitValue || chit?.totalAmount || 100000,
+    multiple: chit?.multiple || 1,
+    duration,
+    totalMembers: chit?.totalMembers || chit?.memberCount || duration,
+    commissionPercent: chit?.commissionPercent || 5,
+    dividend: 0, // Use canonical variable MSR progression for fallback months
+    startDate: chit?.startDate,
+    paymentDay: chit?.paymentDay || 20
+  });
+
+  const map = {};
+  fallbackSched.forEach((item) => {
+    const m = Number(item.monthNumber || item.month);
+    if (m >= 1) map[m] = Number(item.monthlyAmount || item.amount) || 0;
+  });
+
+  if (Array.isArray(schedule)) {
+    schedule.forEach((item) => {
+      const m = Number(item.monthNumber || item.month);
+      const amt = Number(item.monthlyAmount || item.amount) || 0;
+      if (m >= 1 && amt > 0) {
+        map[m] = amt;
+      }
+    });
+  }
+  return map;
+}
+
+/**
  * Gets month-specific variable installment information for a chit plan
  */
-export function getChitInstallmentInfo(chit, schedule = [], currentDate = new Date()) {
-  const currentMonthNum = getCurrentChitMonth(chit, currentDate);
+export function getChitInstallmentInfo(chit, schedule = [], currentDate = new Date(), targetMonth = null) {
+  const currentMonthNum = (targetMonth !== null && targetMonth !== undefined && Number(targetMonth) >= 1)
+    ? Number(targetMonth)
+    : getCurrentChitMonth(chit, currentDate);
   const duration = Number(chit?.duration || chit?.durationMonths) || 20;
 
   let sched = schedule;
@@ -391,12 +485,13 @@ export function getChitInstallmentInfo(chit, schedule = [], currentDate = new Da
     });
   }
 
+  const amountMap = buildScheduleAmountMap(chit, sched);
   const currentItem = sched.find(s => Number(s.monthNumber || s.month) === currentMonthNum) || sched[0] || {};
   const nextMonthNum = currentMonthNum < duration ? currentMonthNum + 1 : null;
   const nextItem = nextMonthNum ? sched.find(s => Number(s.monthNumber || s.month) === nextMonthNum) : null;
 
-  const currentInstallment = Number(currentItem.monthlyAmount || currentItem.amount) || (currentMonthNum === 1 ? 5000 : 3750);
-  const nextInstallment = nextItem ? (Number(nextItem.monthlyAmount || nextItem.amount) || 3750) : null;
+  const currentInstallment = Number(currentItem.monthlyAmount || currentItem.amount) || amountMap[currentMonthNum] || (currentMonthNum === 1 ? 5000 : 3750);
+  const nextInstallment = nextMonthNum ? (Number(nextItem?.monthlyAmount || nextItem?.amount) || amountMap[nextMonthNum] || 3750) : null;
 
   const previewMonths = sched.slice(0, 3).map(s => `₹${(Number(s.monthlyAmount || s.amount) || 0).toLocaleString('en-IN')}`);
   const progressionText = previewMonths.length > 0 ? `${previewMonths.join(' → ')} → ...` : 'Variable by Month';

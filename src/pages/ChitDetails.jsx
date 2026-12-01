@@ -40,7 +40,7 @@ import { calculateMonthlyCashFlow } from '../utils/cashFlowCalculations';
 export const ChitDetails = () => {
   const { chitId } = useParams();
   const navigate = useNavigate();
-  const { setIsRecordPaymentOpen, showToast, dataVersion, invalidateData } = useChit();
+  const { selectedMonth, resolvedActiveMonth, setIsRecordPaymentOpen, showToast, dataVersion, invalidateData } = useChit();
 
   const [data, setData] = useState(null);
   const [members, setMembers] = useState([]);
@@ -254,6 +254,11 @@ export const ChitDetails = () => {
     }
   };
 
+  const activeCycleNum = Number(selectedMonth || resolvedActiveMonth || summary.currentMonth || chit.currentMonth || 1);
+  const activeSchRow = schedule.find(s => Number(s.month || s.monthNumber) === activeCycleNum) || {};
+  const activeMonthPayoutAmt = Number(activeSchRow.payoutAmount || summary.currentMonthPayout || 0);
+  const activeMonthBeneficiary = activeSchRow.assignedMemberName || activeSchRow.memberName || 'Not Assigned';
+
   return (
     <div className="space-y-6">
       {/* Top Header with Back Navigation */}
@@ -320,7 +325,7 @@ export const ChitDetails = () => {
 
         <StatCard
           title="Current Month"
-          value={`Month ${summary.currentMonth} / ${duration}`}
+          value={`Month ${activeCycleNum} / ${duration}`}
           subtitle="In Progress"
           icon={Calendar}
           accentColor="gold"
@@ -337,15 +342,15 @@ export const ChitDetails = () => {
         <StatCard
           title="Current Pending"
           value={formatINR(summary.totalPending)}
-          subtitle="Month 2 installments"
+          subtitle={`Month ${activeCycleNum} installments`}
           icon={AlertCircle}
           accentColor="blue"
         />
 
         <StatCard
-          title="Month 2 Payout"
-          value={formatINR(summary.currentMonthPayout)}
-          subtitle="Amma + MU"
+          title={`Month ${activeCycleNum} Payout`}
+          value={formatINR(activeMonthPayoutAmt)}
+          subtitle={activeMonthBeneficiary}
           icon={Send}
           accentColor="gold"
         />
@@ -354,7 +359,7 @@ export const ChitDetails = () => {
       {/* 20-MONTH PROGRESS TIMELINE */}
       <ChitTimeline
         schedule={schedule}
-        currentMonth={chit.currentMonth || 2}
+        currentMonth={activeCycleNum}
         onSelectMonth={(m) => {
           const item = schedule.find(s => s.month === m);
           if (item) handleOpenAssign(item);
@@ -908,7 +913,7 @@ export const ChitDetails = () => {
       {/* MASTER SCHEDULE TABLE */}
       <ChitSchedule
         schedule={enrichedSchedule}
-        currentMonth={chit.currentMonth || 1}
+        currentMonth={activeCycleNum}
         onAssign={handleOpenAssign}
         onEditPayout={handleOpenEditPayout}
         onEditMonthlyChit={handleOpenEditMonthly}

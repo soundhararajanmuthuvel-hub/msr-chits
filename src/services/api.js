@@ -976,13 +976,7 @@ export const api = {
     return getCache(STORAGE_KEYS.PAYMENTS_CACHE) || [];
   },
 
-    async recordPayment(paymentData) {
-    if (isPaymentSubmitting) {
-      throw new Error('A payment transaction is currently being processed. Please wait...');
-    }
-    isPaymentSubmitting = true;
-    try {
-      try { localStorage.removeItem('msr_dashboard_cache'); } catch {}
+  async _persistPaymentRecord(paymentData) {
     if (API_URL) {
       const newPayment = await postApi('recordPayment', paymentData);
       const payments = getCache(STORAGE_KEYS.PAYMENTS_CACHE) || [];
@@ -991,7 +985,7 @@ export const api = {
     }
     const payments = getCache(STORAGE_KEYS.PAYMENTS_CACHE) || [];
     const newPayment = {
-      paymentId: `PAY-${Date.now().toString().slice(-6)}`,
+      paymentId: `PAY-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 100)}`,
       chitId: paymentData.chitId || 'CHIT-100K-01',
       chitNo: paymentData.chitNo || '',
       memberId: paymentData.memberId,
@@ -999,14 +993,49 @@ export const api = {
       month: Number(paymentData.month),
       monthNumber: Number(paymentData.month),
       amount: Number(paymentData.paidAmount),
+      paidAmount: Number(paymentData.paidAmount),
       dueAmount: Number(paymentData.dueAmount || paymentData.paidAmount),
       paymentDate: paymentData.paymentDate || new Date().toISOString().split('T')[0],
       paymentMode: paymentData.paymentMode || 'UPI',
       reference: paymentData.reference || '',
+      notes: paymentData.notes || '',
       status: Number(paymentData.paidAmount) >= Number(paymentData.dueAmount || paymentData.paidAmount) ? 'Paid' : 'Partial'
     };
     setCache(STORAGE_KEYS.PAYMENTS_CACHE, [newPayment, ...payments]);
-      return newPayment;
+    return newPayment;
+  },
+
+  async recordPayment(paymentData) {
+    if (isPaymentSubmitting) {
+      throw new Error('A payment transaction is currently being processed. Please wait...');
+    }
+    isPaymentSubmitting = true;
+    try {
+      try { localStorage.removeItem('msr_dashboard_cache'); } catch {}
+      return await this._persistPaymentRecord(paymentData);
+    } finally {
+      isPaymentSubmitting = false;
+    }
+  },
+
+  async recordMultiTicketPayment(allocations = []) {
+    if (!Array.isArray(allocations) || allocations.length === 0) {
+      throw new Error('At least one ticket allocation is required.');
+    }
+    if (isPaymentSubmitting) {
+      throw new Error('A payment transaction is currently being processed. Please wait...');
+    }
+    isPaymentSubmitting = true;
+    try {
+      try { localStorage.removeItem('msr_dashboard_cache'); } catch {}
+      const recorded = [];
+      for (let i = 0; i < allocations.length; i++) {
+        const item = allocations[i];
+        if (!item || Number(item.paidAmount) <= 0) continue;
+        const saved = await this._persistPaymentRecord(item);
+        recorded.push(saved);
+      }
+      return recorded;
     } finally {
       isPaymentSubmitting = false;
     }

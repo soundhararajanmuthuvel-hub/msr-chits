@@ -31,7 +31,16 @@ import WhatsAppComposerModal from '../components/whatsapp/WhatsAppComposerModal'
 import { useChit } from '../context/ChitContext';
 
 export const WhatsApp = () => {
-  const { activeChit, showToast } = useChit();
+  const {
+    activeChit,
+    selectedMonth,
+    setSelectedMonth,
+    resolvedActiveMonth,
+    monthScheduleMap,
+    showToast
+  } = useChit();
+
+  const activeCycleMonth = selectedMonth || resolvedActiveMonth || activeChit?.currentMonth || 1;
 
   const [activeTab, setActiveTab] = useState('welcome'); // 'welcome' | 'reminders' | 'payments' | 'payouts' | 'logs'
   const [loading, setLoading] = useState(true);
@@ -42,6 +51,7 @@ export const WhatsApp = () => {
   const [payments, setPayments] = useState([]);
   const [payouts, setPayouts] = useState([]);
   const [schedule, setSchedule] = useState([]);
+  const [unpaidSummary, setUnpaidSummary] = useState(null);
   const [logs, setLogs] = useState([]);
 
   // Active composer state
@@ -50,18 +60,21 @@ export const WhatsApp = () => {
     member: null,
     messageType: 'welcome',
     paymentRecord: null,
-    payoutRecord: null
+    payoutRecord: null,
+    unpaidData: null
   });
 
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [mems, pays, pos, chitData, waLogs] = await Promise.all([
+      const targetChitId = activeChit?.chitId || 'CHIT-100K-01';
+      const [mems, pays, pos, chitData, waLogs, unpaidRes] = await Promise.all([
         api.getMembers(),
         api.getPayments(),
         api.getPayouts(),
-        api.getChit(activeChit?.chitId || 'CHIT-100K-01'),
-        api.getWhatsAppLogs()
+        api.getChit(targetChitId),
+        api.getWhatsAppLogs(),
+        api.getMonthlyUnpaidSummary({ chitId: targetChitId, month: activeCycleMonth }).catch(() => null)
       ]);
 
       setMembers(mems || []);
@@ -69,6 +82,7 @@ export const WhatsApp = () => {
       setPayouts(pos || []);
       setSchedule(chitData?.schedule || []);
       setLogs(waLogs || []);
+      setUnpaidSummary(unpaidRes);
     } catch (err) {
       console.error('Failed to load WhatsApp Communication Hub data:', err);
     } finally {
@@ -78,15 +92,21 @@ export const WhatsApp = () => {
 
   useEffect(() => {
     loadAllData();
-  }, [activeChit]);
+  }, [activeChit?.chitId, activeCycleMonth]);
 
-  const handleOpenComposer = ({ member, messageType, paymentRecord = null, payoutRecord = null }) => {
+  const activeMonthInstallment = useMemo(() => {
+    const schItem = (schedule || []).find(s => Number(s.month || s.monthNumber) === Number(activeCycleMonth));
+    return Number(schItem?.monthlyAmount || schItem?.amount) || monthScheduleMap?.[activeCycleMonth] || Number(activeChit?.monthlyContribution || 0);
+  }, [schedule, activeCycleMonth, monthScheduleMap, activeChit]);
+
+  const handleOpenComposer = ({ member, messageType, paymentRecord = null, payoutRecord = null, unpaidData = null }) => {
     setComposerConfig({
       isOpen: true,
       member,
       messageType,
       paymentRecord,
-      payoutRecord
+      payoutRecord,
+      unpaidData
     });
   };
 
@@ -163,7 +183,7 @@ export const WhatsApp = () => {
         <StatCard
           title="Active Scheme"
           value={activeChit?.chitName || '₹1 Lakh Chit'}
-          subtitle={`Month ${activeChit?.currentMonth || 2} of 20`}
+          subtitle={`Month ${activeCycleMonth} of ${activeChit?.duration || 20}`}
           icon={Layers}
           accentColor="primary"
         />
@@ -338,19 +358,55 @@ export const WhatsApp = () => {
           <div className="p-4 rounded-xl bg-amber-50/70 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-amber-950">
-                Month {activeChit?.currentMonth || 2} Payment Reminders
+                Month {activeCycleMonth} Payment Reminders (₹{activeMonthInstallment.toLocaleString('en-IN')} / ticket)
               </h3>
               <p className="text-xs text-amber-800 mt-0.5">
-                Automatically aggregates all active chits for each member and calculates the dynamic total. Never hardcoded!
+                Synchronized with the selected cycle month and authoritative MonthlySchedule. Aggregates all active tickets per member cleanly.
               </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-bold text-amber-950 whitespace-nowrap">
+                Cycle Month:
+              </label>
+              <select
+                value={activeCycleMonth}
+                onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                className="px-3 py-1.5 bg-white border border-amber-300 rounded-xl text-xs font-bold text-[#003524] focus:outline-none focus:ring-2 focus:ring-[#003524]"
+              >
+                {Array.from({ length: activeChit?.duration || 20 }, (_, i) => i + 1).map((m) => (
+                  <option key={m} value={m}>
+                    Month {m} (₹{(monthScheduleMap?.[m] || activeMonthInstallment || 0).toLocaleString('en-IN')})
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filteredMembers.map(member => {
-              const chits = member.chits || [];
+              const memberUnpaid = (unpaidSummary?.members || []).find(
+                um => String(um.memberId) === String(member.memberId)
+              );
+              const activeMemberChits = (member.chits || []).filter(c => {
+                const st = String(c?.status || '').toUpperCase();
+                return st !== 'CANCELLED' && st !== 'INACTIVE';
+              });
+              const ticketItems = (memberUnpaid?.chits && memberUnpaid.chits.length > 0)
+                ? memberUnpaid.chits
+                : activeMemberChits.map(c => ({
+                    ...c,
+                    monthlyDue: activeMonthInstallment,
+                    paidAmount: 0,
+                    unpaidAmount: activeMonthInstallment
+                  }));
               const canSend = isValidWhatsAppPhone(member.mobile || member.phone);
-              const totalMonthlyDue = chits.reduce((sum, c) => sum + (Number(c.monthlyPayment || c.monthlyAmount) || Number(activeChit?.monthlyContribution || 0)), 0);
+              const totalScheduledDue = ticketItems.reduce(
+                (sum, c) => sum + (Number(c.monthlyDue) || activeMonthInstallment || 0),
+                0
+              );
+              const totalOutstanding = memberUnpaid
+                ? Number(memberUnpaid.totalUnpaidAmount ?? totalScheduledDue)
+                : totalScheduledDue;
 
               return (
                 <div
@@ -368,10 +424,17 @@ export const WhatsApp = () => {
                         </span>
                       </div>
                       <div className="text-right">
-                        <span className="text-[10px] text-[#5B7065] block">Total Monthly Due</span>
-                        <span className="font-extrabold text-[#003524] text-sm">
-                          {formatINR(totalMonthlyDue)}
+                        <span className="text-[10px] text-[#5B7065] block">
+                          Month {activeCycleMonth} Due
                         </span>
+                        <span className="font-extrabold text-[#003524] text-sm">
+                          {formatINR(totalScheduledDue)}
+                        </span>
+                        {memberUnpaid && totalOutstanding !== totalScheduledDue && (
+                          <span className={`text-[10px] font-bold block ${totalOutstanding === 0 ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            {totalOutstanding === 0 ? 'Paid ✓' : `Bal: ${formatINR(totalOutstanding)}`}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -387,13 +450,13 @@ export const WhatsApp = () => {
 
                       {/* Chits breakdown */}
                       <div className="bg-slate-50 p-2.5 rounded-xl border border-[#DCE8E0] space-y-1">
-                        {chits.length === 0 ? (
+                        {ticketItems.length === 0 ? (
                           <span className="text-[11px] text-[#5B7065] italic">No active chits</span>
                         ) : (
-                          chits.map((c, idx) => (
+                          ticketItems.map((c, idx) => (
                             <div key={c.chitNo} className="flex justify-between text-[11px]">
                               <span className="font-mono font-bold text-[#174D38]">{idx + 1}️⃣ {c.chitNo}</span>
-                              <span className="font-bold text-[#003524]">₹{Number(c.monthlyPayment || c.monthlyAmount || activeChit?.monthlyContribution || 0).toLocaleString('en-IN')}</span>
+                              <span className="font-bold text-[#003524]">₹{Number(c.monthlyDue || activeMonthInstallment || 0).toLocaleString('en-IN')}</span>
                             </div>
                           ))
                         )}
@@ -405,7 +468,19 @@ export const WhatsApp = () => {
                     <button
                       type="button"
                       disabled={!canSend}
-                      onClick={() => handleOpenComposer({ member, messageType: 'reminder' })}
+                      onClick={() => handleOpenComposer({
+                        member,
+                        messageType: 'reminder',
+                        unpaidData: {
+                          month: `Month ${activeCycleMonth}`,
+                          monthNumber: activeCycleMonth,
+                          chitNumbers: ticketItems.map(t => t.chitNo).join(', '),
+                          unpaidAmount: totalOutstanding,
+                          totalUnpaidAmount: totalOutstanding,
+                          unpaidChits: ticketItems.filter(t => (t.unpaidAmount ?? t.monthlyDue) > 0),
+                          chits: ticketItems
+                        }
+                      })}
                       className={`w-full py-2.5 px-4 rounded-xl text-xs font-bold shadow-xs transition-colors flex items-center justify-center gap-2 min-h-[44px] ${
                         canSend
                           ? 'bg-[#003524] hover:bg-[#174D38] text-white active:scale-95'
@@ -705,6 +780,9 @@ export const WhatsApp = () => {
           initialMessageType={composerConfig.messageType}
           paymentRecord={composerConfig.paymentRecord}
           payoutRecord={composerConfig.payoutRecord}
+          unpaidData={composerConfig.unpaidData}
+          selectedMonth={activeCycleMonth}
+          schedule={schedule}
           onSuccess={loadAllData}
         />
       )}

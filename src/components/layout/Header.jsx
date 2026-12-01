@@ -7,13 +7,14 @@ import { useNavigate } from 'react-router-dom';
 import NetworkStatus from '../common/NetworkStatus';
 
 export const Header = ({ onOpenMobileMenu }) => {
-  const { activeChit, chitsList, setActiveChit, setIsRecordPaymentOpen } = useChit();
+  const { activeChit, chitsList, setActiveChit, selectedMonth, resolvedActiveMonth, setIsRecordPaymentOpen } = useChit();
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [isChitDropdownOpen, setIsChitDropdownOpen] = useState(false);
   const [isProfileDropdownOpen, setIsProfileDropdownOpen] = useState(false);
   const [isNotificationOpen, setIsNotificationOpen] = useState(false);
 
+  const displayMonth = selectedMonth || activeChit?.currentMonth || resolvedActiveMonth || 1;
   const currentDate = formatFullDate(new Date());
 
   const handleSelectChit = (chit) => {
@@ -49,7 +50,7 @@ export const Header = ({ onOpenMobileMenu }) => {
                     {activeChit?.chitName || 'MSR Chit — ₹1 Lakh'}
                   </span>
                   <span className="text-[10px] font-extrabold uppercase px-1.5 py-0.2 bg-[#C9A227]/20 text-[#85660D] rounded shrink-0">
-                    M{activeChit?.currentMonth || 2}/{activeChit?.duration || 20}
+                    M{displayMonth}/{activeChit?.duration || 20}
                   </span>
                 </div>
               </div>
@@ -78,7 +79,7 @@ export const Header = ({ onOpenMobileMenu }) => {
                     >
                       <div>
                         <p className="font-bold text-[#131E19]">{chit.chitName}</p>
-                        <p className="text-[10px] text-[#5B7065]">Month {chit.currentMonth || 2} of {chit.duration || 20}</p>
+                        <p className="text-[10px] text-[#5B7065]">Month {activeChit?.chitId === chit.chitId ? displayMonth : (chit.currentMonth || 1)} of {chit.duration || 20}</p>
                       </div>
                       {activeChit?.chitId === chit.chitId && (
                         <span className="w-2 h-2 rounded-full bg-[#174D38]"></span>
@@ -136,8 +137,8 @@ export const Header = ({ onOpenMobileMenu }) => {
                       <p className="text-[11px] text-[#5B7065] mt-0.5">20th of the month due in 5 days.</p>
                     </div>
                     <div className="p-3 hover:bg-[#F0FCF4]/60">
-                      <p className="font-semibold text-[#131E19]">Month 2 Payout Processed</p>
-                      <p className="text-[11px] text-[#5B7065] mt-0.5">₹70,000 allocated to Amma + MU.</p>
+                      <p className="font-semibold text-[#131E19]">Active Cycle: Month {displayMonth}</p>
+                      <p className="text-[11px] text-[#5B7065] mt-0.5">Installment: ₹{(Number(activeChit?.monthlyContribution || activeChit?.monthlyAmount) || 0).toLocaleString('en-IN')} per ticket.</p>
                     </div>
                   </div>
                 </div>

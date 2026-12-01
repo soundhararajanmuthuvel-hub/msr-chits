@@ -27,7 +27,7 @@ import { useChit } from '../context/ChitContext';
 import LoadingState from '../components/common/LoadingState';
 import StatusBadge from '../components/common/StatusBadge';
 
-import { getChitCapacityStats, getChitInstallmentInfo, getCurrentChitMonth } from '../utils/chitCalculations';
+import { getChitCapacityStats, getChitInstallmentInfo, resolveActiveCycleMonth } from '../utils/chitCalculations';
 import { formatDate } from '../utils/date';
 import AddMemberToChitModal from '../components/chits/AddMemberToChitModal';
 import ChitForm from '../components/chits/ChitForm';
@@ -38,6 +38,11 @@ export const Dashboard = () => {
   const navigate = useNavigate();
   const {
     activeChit,
+    activeSchedule,
+    selectedMonth,
+    setSelectedMonth,
+    resolvedActiveMonth,
+    systemSettings,
     setIsRecordPaymentOpen,
     setIsAddMemberOpen,
     setIsRecordPayoutOpen,
@@ -48,6 +53,7 @@ export const Dashboard = () => {
   const [dashboardData, setDashboardData] = useState(null);
   const [chits, setChits] = useState([]);
   const [memberships, setMemberships] = useState([]);
+  const [schedule, setSchedule] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -57,10 +63,10 @@ export const Dashboard = () => {
   const [selectedChitForEdit, setSelectedChitForEdit] = useState(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
 
-  // Monthly Unpaid Tracker state (Section 1 of Master Spec)
+  // Monthly Unpaid Tracker state synced with ChitContext active cycle
   const [unpaidSummary, setUnpaidSummary] = useState(null);
-  const [selectedUnpaidMonth, setSelectedUnpaidMonth] = useState(null);
   const [unpaidLoading, setUnpaidLoading] = useState(false);
+  const selectedUnpaidMonth = selectedMonth || resolvedActiveMonth || 1;
 
   // WhatsApp and Payment modal states
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
@@ -80,13 +86,22 @@ export const Dashboard = () => {
       setChits(chitsList);
       setMemberships(Array.isArray(msList) ? msList : []);
 
-      // Resolve current month
-      const primary = chitsList[0];
-      const curMonth = primary ? (getCurrentChitMonth(primary) || Number(primary.currentMonth) || 1) : 1;
-      const initialMonth = selectedUnpaidMonth || curMonth;
-      if (!selectedUnpaidMonth) setSelectedUnpaidMonth(initialMonth);
-
+      const primary = chitsList.find(c => String(c.chitId) === String(activeChit?.chitId)) || chitsList[0];
       const targetChitId = primary?.chitId || 'CHIT-100K-01';
+      const schList = activeSchedule?.length > 0
+        ? activeSchedule
+        : await api.getMonthlySchedule(targetChitId).catch(() => []);
+      const resolvedSchedule = Array.isArray(schList) ? schList : [];
+      setSchedule(resolvedSchedule);
+
+      // Resolve authoritative cycle month via ChitContext or schedule status
+      const computedMonth = resolveActiveCycleMonth({
+        chit: primary,
+        schedule: resolvedSchedule,
+        settings: systemSettings || {}
+      });
+      const initialMonth = selectedMonth || resolvedActiveMonth || computedMonth || 1;
+
       const [dash, unpaid] = await Promise.all([
         api.getDashboard({ chitId: targetChitId, month: initialMonth }),
         api.getMonthlyUnpaidSummary({
@@ -107,7 +122,7 @@ export const Dashboard = () => {
   const loadUnpaidForMonth = async (mNum) => {
     setUnpaidLoading(true);
     try {
-      const primary = chits[0] || activeChit;
+      const primary = chits.find(c => String(c.chitId) === String(activeChit?.chitId)) || chits[0] || activeChit;
       const targetChitId = primary?.chitId || 'CHIT-100K-01';
       const [dash, unpaid] = await Promise.all([
         api.getDashboard({ chitId: targetChitId, month: mNum }),
@@ -127,13 +142,13 @@ export const Dashboard = () => {
 
   const handleMonthChange = (newMonth) => {
     const mNum = Number(newMonth);
-    setSelectedUnpaidMonth(mNum);
+    setSelectedMonth(mNum);
     loadUnpaidForMonth(mNum);
   };
 
   useEffect(() => {
     loadData();
-  }, [activeChit, dataVersion]);
+  }, [activeChit?.chitId, selectedMonth, dataVersion]);
 
   const upcomingChits = useMemo(() => {
     return (chits || [])
@@ -183,12 +198,12 @@ export const Dashboard = () => {
   }
 
   const { stats, currentChit, recentActivity } = dashboardData;
-  const chit = currentChit || activeChit || {
+  const rawChit = currentChit || activeChit || {
     chitId: 'CHIT-100K-01',
     chitName: 'MSR Chit — ₹1,00,000',
     chitValue: 100000,
     duration: 20,
-    currentMonth: 1,
+    currentMonth: selectedUnpaidMonth || 1,
     monthlyContribution: activeChit?.monthlyContribution || activeChit?.monthlyAmount || 0,
     memberCount: stats?.activeMembers || 0,
     paymentDay: 20,
@@ -202,7 +217,17 @@ export const Dashboard = () => {
     expectedTotal: 0
   };
 
-  const activeInstallmentInfo = getChitInstallmentInfo(chit);
+  const scheduleForInfo = schedule.length > 0 ? schedule : activeSchedule;
+  const displayMonth = selectedUnpaidMonth || rawChit.currentMonth || 1;
+  const activeInstallmentInfo = getChitInstallmentInfo(rawChit, scheduleForInfo, new Date(), displayMonth);
+  const chit = {
+    ...rawChit,
+    currentMonth: displayMonth,
+    expectedCollection: unpaidSummary?.totalMonthlyDue ?? rawChit.expectedCollection ?? stats?.expectedCollection ?? 0,
+    collected: unpaidSummary?.totalCollected ?? rawChit.collected ?? stats?.thisMonthCollection ?? 0,
+    pending: unpaidSummary?.totalUnpaid ?? rawChit.pending ?? stats?.pendingPayments ?? 0,
+    progressPercent: rawChit.duration > 0 ? Math.round((displayMonth / rawChit.duration) * 100) : (rawChit.progressPercent || 5)
+  };
 
   return (
     <div className="space-y-6">
@@ -1001,6 +1026,8 @@ export const Dashboard = () => {
           onClose={() => setIsWhatsAppModalOpen(false)}
           member={whatsAppTarget.member}
           initialMessageType="unpaid_reminder"
+          selectedMonth={displayMonth}
+          schedule={scheduleForInfo}
           unpaidData={whatsAppTarget.unpaidData}
           onSuccess={() => {}}
         />

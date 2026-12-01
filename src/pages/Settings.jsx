@@ -29,7 +29,7 @@ import LoadingState from '../components/common/LoadingState';
 
 export const Settings = () => {
   const { user, logout } = useAuth();
-  const { syncStatus, checkHealth, showToast } = useChit();
+  const { syncStatus, checkHealth, showToast, invalidateData, resolvedActiveMonth } = useChit();
   const navigate = useNavigate();
 
   const [loading, setLoading] = useState(true);
@@ -49,6 +49,8 @@ export const Settings = () => {
     currency: 'INR',
     adminName: 'MSR Administrator',
     adminUsername: 'admin',
+    activeCycleMode: 'auto',
+    activeMonthOverride: '',
     // Bank & UPI Payment Settings
     upiId: '',
     upiNumber: '',
@@ -108,6 +110,7 @@ export const Settings = () => {
     setSubmitting(true);
     try {
       await api.updateSettings(formData);
+      invalidateData(['settings', 'chits', 'schedule', 'dashboard', 'unpaid']);
       showToast('Settings saved successfully!', 'success');
     } catch (err) {
       showToast(err.message || 'Failed to update settings', 'error');
@@ -386,6 +389,46 @@ export const Settings = () => {
                 className="w-full px-2.5 py-1.5 bg-slate-100 border border-[#DCE8E0] rounded-lg text-xs font-bold text-[#4B6358] cursor-not-allowed min-h-[38px]"
               />
               <span className="text-[10px] text-[#5B7065]">Indian Rupee</span>
+            </div>
+          </div>
+
+          {/* Admin-Controlled Active Cycle Resolution */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 bg-[#F0FCF4]/40 p-4 rounded-xl border border-[#DCE8E0]">
+            <div>
+              <label className="block text-[11px] font-bold text-[#003524] mb-1">
+                Active Cycle Resolution Mode
+              </label>
+              <select
+                value={formData.activeCycleMode || 'auto'}
+                onChange={(e) => setFormData({
+                  ...formData,
+                  activeCycleMode: e.target.value,
+                  activeMonthOverride: e.target.value === 'auto' ? '' : (formData.activeMonthOverride || resolvedActiveMonth || 1)
+                })}
+                className="w-full px-2.5 py-1.5 bg-white border border-[#DCE8E0] rounded-lg text-xs font-bold text-[#003524] min-h-[38px]"
+              >
+                <option value="auto">Auto (From Chit Schedule & Payout Status)</option>
+                <option value="manual">Manual Admin Override</option>
+              </select>
+              <span className="text-[10px] text-[#5B7065]">Currently resolved: Month {resolvedActiveMonth || 1}</span>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold text-[#003524] mb-1">
+                Manual Active Month Override
+              </label>
+              <select
+                disabled={(formData.activeCycleMode || 'auto') !== 'manual'}
+                value={formData.activeMonthOverride || ''}
+                onChange={(e) => setFormData({ ...formData, activeMonthOverride: e.target.value ? Number(e.target.value) : '' })}
+                className="w-full px-2.5 py-1.5 bg-white border border-[#DCE8E0] rounded-lg text-xs font-bold text-[#003524] disabled:bg-slate-100 disabled:text-slate-400 min-h-[38px]"
+              >
+                <option value="">-- Automatic --</option>
+                {Array.from({ length: Number(formData.defaultDuration) || 20 }, (_, i) => i + 1).map(m => (
+                  <option key={m} value={m}>Month {m}</option>
+                ))}
+              </select>
+              <span className="text-[10px] text-[#5B7065]">Used only if Manual Override is enabled</span>
             </div>
           </div>
 

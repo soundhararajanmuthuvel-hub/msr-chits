@@ -27,7 +27,7 @@ import { useChit } from '../context/ChitContext';
 
 export const Payments = () => {
   const navigate = useNavigate();
-  const { activeChit, isRecordPaymentOpen, setIsRecordPaymentOpen, dataVersion, invalidateData } = useChit();
+  const { activeChit, selectedMonth, resolvedActiveMonth, monthScheduleMap, isRecordPaymentOpen, setIsRecordPaymentOpen, dataVersion, invalidateData } = useChit();
   const [payments, setPayments] = useState([]);
   const [members, setMembers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -65,11 +65,11 @@ export const Payments = () => {
   }, [dataVersion]);
 
   const totalCollected = payments.reduce((sum, p) => sum + (Number(p.paidAmount || p.amount) || 0), 0);
-  const currentMonthNum = activeChit?.currentMonth || 1;
+  const currentMonthNum = selectedMonth || activeChit?.currentMonth || resolvedActiveMonth || 1;
   const thisMonthCollected = payments
     .filter(p => Number(p.month || p.monthNumber) === currentMonthNum)
     .reduce((sum, p) => sum + (Number(p.paidAmount || p.amount) || 0), 0);
-  const currentMonthlyDue = Number(activeChit?.monthlyContribution || activeChit?.monthlyAmount || 0);
+  const currentMonthlyDue = monthScheduleMap?.[currentMonthNum] || Number(activeChit?.monthlyContribution || activeChit?.monthlyAmount || 0);
   const pendingPayments = payments.filter(p => p.status === 'Pending' || p.status === 'Partial');
   const pendingCount = pendingPayments.length;
   const totalPendingDue = pendingPayments.reduce((sum, p) => {
@@ -252,7 +252,7 @@ export const Payments = () => {
         <StatCard
           title="This Month"
           value={formatINR(thisMonthCollected)}
-          subtitle={`Month ${activeChit?.currentMonth || 2}`}
+          subtitle={`Month ${currentMonthNum}`}
           icon={ArrowDownLeft}
           accentColor="primary"
         />
